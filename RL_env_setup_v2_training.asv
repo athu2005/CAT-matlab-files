@@ -1,0 +1,91 @@
+%{
+
+% 1. Define the Simulink Environment
+mdl = 'ProblemState_v2_RL';
+open_system(mdl);
+
+% 2. Define Observation and Action Spaces
+% Observation: [Error, Disturbance A]
+obsInfo = rlNumericSpec([2 1], 'LowerLimit', -inf, 'UpperLimit', inf);
+obsInfo.Name = 'System States';
+
+% Action: [P_Correction, I_Correction]
+% We bound the corrections between 0.1 (reduce gain) and 5.0 (increase gain)
+actInfo = rlNumericSpec([2 1], 'LowerLimit', 0.1, 'UpperLimit', 5.0);
+actInfo.Name = 'Gain Correction Factors';
+
+% 3. Create the Environment Object
+% You must specify the exact block path to the RL Agent block in your model
+blk = [mdl, '/RL Agent'];
+env = rlSimulinkEnv(mdl, blk, obsInfo, actInfo);
+
+% 4. Create the DDPG Agent
+% DDPG uses deep neural networks for both the Actor (chooses action) and Critic (evaluates action)
+agentOpts = rlDDPGAgentOptions(...
+    'SampleTime', 0.1, ... % Match your Simulink fixed-step size
+    'TargetSmoothFactor', 1e-3, ...
+    'ExperienceBufferLength', 1e6);
+
+agent = rlDDPGAgent(obsInfo, actInfo, agentOpts);
+
+% 5. Define Training Options
+trainOpts = rlTrainingOptions(...
+    'MaxEpisodes', 600, ...      % How many times it will run the simulation
+    'MaxStepsPerEpisode', 10000, ... % 20 seconds at 0.05 step size
+    'ScoreAveragingWindowLength', 20, ...
+    'Verbose', false, ...
+    'Plots', 'training-progress',...
+    'StopTrainingCriteria', 'AverageReward',...
+    'StopTrainingValue', -50); % Stop early if it achieves a great score
+
+% 6. Train the Agent (This will take time!)
+disp('Starting RL Training... Grab a coffee.');
+trainingStats = train(agent, env, trainOpts);
+
+% 7. Save the trained agent
+save('Trained_DDPG_Agent.mat', 'agent');
+%}
+
+% --- 1. Load Disturbance Profiles ---
+% (Assuming you ran the generation script from our previous step)
+% Assign a default profile so Simulink doesn't crash on initial compilation
+current_dist = ts_large; 
+
+% --- 2. Define the Environment & Reset Function ---
+mdl = 'ProblemState_v3_RL_21_march';
+open_system(mdl);
+
+obsInfo = rlNumericSpec([2 1]); obsInfo.Name = 'States';
+actInfo = rlNumericSpec([2 1], 'LowerLimit', 0.1, 'UpperLimit', 10.0); actInfo.Name = 'Gains';
+
+blk = [mdl, '/RL Agent'];
+env = rlSimulinkEnv(mdl, blk, obsInfo, actInfo);
+
+% The magic: This function runs at the start of EVERY episode
+env.ResetFcn = @(in) localResetFcn(in);
+
+% --- 3. DDPG Agent Setup ---
+agentOpts = rlDDPGAgentOptions('SampleTime', 0.1, 'TargetSmoothFactor', 1e-3);
+agent = rlDDPGAgent(obsInfo, actInfo, agentOpts);
+
+% --- 4. Training Options ---
+trainOpts = rlTrainingOptions(...
+    'MaxEpisodes', 800, ...      % More episodes needed for generalized learning
+    'MaxStepsPerEpisode', 10000, ... % 1000 seconds
+    'ScoreAveragingWindowLength', 25, ...
+    'Plots', 'training-progress');
+
+% --- 5. Train ---
+disp('Starting Generalized RL Training...');
+trainingStats = train(agent, env, trainOpts);
+save('Universal_DDPG_Agent.mat', 'agent');
+
+% --- Local Reset Function Definition ---
+function in = localResetFcn(in)
+    % Array of all possible disturbance profiles
+    profiles = {'ts_5_pct', 'ts_10_pct', 'ts_15_pct', 'ts_20_pct', 'ts_30_pct', 'ts_large'};
+    % Pick a random index between 1 and 6
+    idx = randi(6); 
+    % Push the selected profile to the base workspace for Simulink to read
+    evalin('base', sprintf('current_dist = %s;', profiles{idx}));
+end
